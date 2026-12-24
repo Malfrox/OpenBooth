@@ -107,10 +107,25 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+
+    if (import.meta.env.PROD) {
       navigator.serviceWorker.register("/sw.js").catch((err) => {
         console.warn("ServiceWorker registration failed:", err);
       });
+    } else {
+      // In development, unregister any service worker and clear stale caches
+      // so Vite HMR and pre-bundled dependency hashes are never served stale.
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) => Promise.all(registrations.map((r) => r.unregister())))
+        .catch(() => {});
+      if ("caches" in window) {
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+          .catch(() => {});
+      }
     }
   }, []);
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Download, Trash2, Check, Sparkles, Layers } from "lucide-react";
-import { useBooth, type Photo } from "@/lib/photobooth-context";
+import { Download, Check, Sparkles, Layers, RotateCcw, Lock } from "lucide-react";
+import { MAX_STRIP_PHOTOS, useBooth, type Photo } from "@/lib/photobooth-context";
 import { generatePhotoStrip } from "@/lib/strip-generator";
 import { exportOrShareImage } from "@/lib/media-export";
 import { toast } from "sonner";
@@ -10,8 +10,9 @@ export interface PolaroidTrayProps {
   maxItems?: number;
 }
 
-export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps) {
-  const { photos, removePhoto, settings } = useBooth();
+export function PolaroidTray({ className = "", maxItems = MAX_STRIP_PHOTOS }: PolaroidTrayProps) {
+  const { photos, settings, activeRetakeSlot, startRetake, cancelRetake, getRetakesRemaining } =
+    useBooth();
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [isGeneratingStrip, setIsGeneratingStrip] = useState(false);
 
@@ -19,10 +20,10 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
     return null;
   }
 
-  // Display the latest captured photos (up to maxItems, default 4)
+  // Display captured photos (up to maxItems, default 4)
   const recentPhotos = photos.slice(0, maxItems);
   const canMakeStrip = photos.length >= 2;
-  const isFullFourStrip = photos.length >= 4;
+  const isFullFourStrip = photos.length >= MAX_STRIP_PHOTOS;
 
   const handleDownloadStrip = async () => {
     try {
@@ -52,7 +53,7 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
             ? "Saved to Pictures / Photos"
             : isFullFourStrip
               ? "4-Photo strip downloaded!"
-              : `${Math.min(photos.length, 4)}-Photo strip downloaded!`,
+              : `${Math.min(photos.length, MAX_STRIP_PHOTOS)}-Photo strip downloaded!`,
       );
     } catch (err) {
       console.error(err);
@@ -92,9 +93,17 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
     }
   };
 
-  const handleDelete = (id: string) => {
-    removePhoto(id);
-    toast.success("Photo removed");
+  const handleRetakeClick = (slotIndex: number) => {
+    if (activeRetakeSlot === slotIndex) {
+      cancelRetake();
+      return;
+    }
+    const ok = startRetake(slotIndex);
+    if (!ok) {
+      toast.error(`Slot ${slotIndex + 1} is locked after its retake.`);
+      return;
+    }
+    toast.info(`Retake ready for Slot ${slotIndex + 1}. Press the shutter to replace it.`);
   };
 
   return (
@@ -108,7 +117,9 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
           <div className="flex items-center gap-1.5 text-xs font-medium text-[#3D3830] dark:text-[#EFECE6]">
             <Layers size={14} className="text-[#D97040]" />
             <span>
-              {isFullFourStrip ? "4-Photo Strip ready!" : `${photos.length}/4 for full strip`}
+              {isFullFourStrip
+                ? "4-Photo Strip ready!"
+                : `${photos.length}/${MAX_STRIP_PHOTOS} for full strip`}
             </span>
           </div>
 
@@ -134,16 +145,21 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
           // Slight playful rotation offset for retro tactile feel: newest photo stays straight or slight tilt
           const rotationAngle = index === 0 ? "-1deg" : index === 1 ? "2deg" : "-2.5deg";
           const isLatest = index === 0;
+          const slotIndex =
+            typeof photo.slotIndex === "number" ? photo.slotIndex : recentPhotos.length - 1 - index;
+          const retakesRemaining = getRetakesRemaining(slotIndex);
+          const isLocked = retakesRemaining === 0;
+          const isSelectedForRetake = activeRetakeSlot === slotIndex;
 
           return (
             <div
               key={photo.id}
               className={`group relative flex shrink-0 flex-col items-center rounded-[3px] bg-[#F9F7F3] p-2 text-[#3D3830] shadow-[0_8px_20px_rgba(61,56,48,0.22)] transition-all duration-300 ease-[var(--ease-spring)] hover:-translate-y-1.5 hover:shadow-[0_12px_28px_rgba(61,56,48,0.3)] dark:bg-[#EFECE6] dark:text-[#2A2520] ${
                 isLatest ? "animate-polaroid-eject" : ""
-              }`}
+              } ${isSelectedForRetake ? "ring-2 ring-[#D97040] ring-offset-2" : ""}`}
               style={{
-                width: isLatest ? "130px" : "110px",
-                transform: `rotate(${rotationAngle})`,
+                width: isLatest ? "138px" : "124px",
+                transform: isSelectedForRetake ? "rotate(0deg)" : `rotate(${rotationAngle})`,
               }}
             >
               {/* Retro Film Slot / Ejection Indicator badge for freshest photo */}
@@ -157,10 +173,25 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
               <div className="relative aspect-square w-full overflow-hidden rounded-[2px] bg-[#2A2520] shadow-inner">
                 <img
                   src={photo.dataUrl}
-                  alt={`Capture from ${new Date(photo.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+                  alt={`Slot ${slotIndex + 1} capture from ${new Date(photo.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
                   className="h-full w-full object-cover touch-manipulation"
                   loading="lazy"
                 />
+
+                {/* Slot badge */}
+                <span className="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white">
+                  #{slotIndex + 1}
+                </span>
+
+                {/* Retake status badge */}
+                <span
+                  className={`absolute bottom-1.5 left-1.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                    isLocked ? "bg-black/75 text-white/90" : "bg-[#6BA89E]/90 text-white"
+                  }`}
+                >
+                  {isLocked && <Lock size={9} />}
+                  <span>{isLocked ? "Locked" : `${retakesRemaining} retake left`}</span>
+                </span>
 
                 {/* Subtle sheen highlight over photo emulsion */}
                 <div
@@ -175,11 +206,12 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
               {/* Classic bottom polaroid chin with timestamp & quick action buttons */}
               <div className="mt-2 flex w-full items-center justify-between gap-1 px-0.5">
                 <span className="truncate font-mono text-[10px] text-[#8B8680]">
-                  {new Date(photo.timestamp).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                  })}
+                  {isLocked
+                    ? "0 left"
+                    : new Date(photo.timestamp).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
                 </span>
 
                 {/* Quick Actions */}
@@ -196,12 +228,32 @@ export function PolaroidTray({ className = "", maxItems = 4 }: PolaroidTrayProps
 
                   <button
                     type="button"
-                    onClick={() => handleDelete(photo.id)}
-                    aria-label="Delete photo"
-                    title="Delete photo"
-                    className="inline-flex size-6 items-center justify-center rounded-[3px] border border-[#D4D0C8] bg-white text-[#8B8680] transition-colors hover:border-[#A85245] hover:bg-[#A85245] hover:text-white active:scale-95"
+                    onClick={() => handleRetakeClick(slotIndex)}
+                    disabled={isLocked}
+                    aria-label={
+                      isLocked
+                        ? `Slot ${slotIndex + 1} locked (no retakes remaining)`
+                        : isSelectedForRetake
+                          ? `Cancel retake for slot ${slotIndex + 1}`
+                          : `Retake slot ${slotIndex + 1} (${retakesRemaining} left)`
+                    }
+                    title={
+                      isLocked
+                        ? "Locked — retake already used"
+                        : isSelectedForRetake
+                          ? "Cancel retake"
+                          : `Retake slot ${slotIndex + 1} (${retakesRemaining} left)`
+                    }
+                    className={`inline-flex h-6 items-center justify-center gap-0.5 rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors active:scale-95 ${
+                      isLocked
+                        ? "cursor-not-allowed border-[#D4D0C8] bg-[#E8E3D9] text-[#8B8680] opacity-75"
+                        : isSelectedForRetake
+                          ? "border-[#D97040] bg-[#D97040] text-white"
+                          : "border-[#D4D0C8] bg-white text-[#3D3830] hover:border-[#D97040] hover:bg-[#D97040] hover:text-white"
+                    }`}
                   >
-                    <Trash2 size={12} />
+                    {isLocked ? <Lock size={11} /> : <RotateCcw size={11} />}
+                    <span>{isLocked ? "Locked" : isSelectedForRetake ? "Armed" : "Retake"}</span>
                   </button>
                 </div>
               </div>

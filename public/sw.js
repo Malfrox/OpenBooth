@@ -1,5 +1,7 @@
-const CACHE_NAME = "openbooth-v1";
+const CACHE_NAME = "openbooth-v2";
 const STATIC_ASSETS = ["/", "/manifest.webmanifest", "/robots.txt"];
+
+const DEV_PATH_PREFIXES = ["/@vite", "/@fs", "/@id", "/@react-refresh", "/src/", "/node_modules/"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -36,6 +38,11 @@ self.addEventListener("fetch", (event) => {
   // Network-first for HTML / navigation requests, Cache-first for static assets
   if (event.request.mode === "navigate") {
     event.respondWith(fetch(event.request).catch(() => caches.match("/")));
+    return;
+  }
+
+  // Never cache Vite dev modules or source files
+  if (DEV_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) {
     return;
   }
 

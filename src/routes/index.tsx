@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Camera, ImageOff } from "lucide-react";
+import { Camera, ImageOff, Lock, RotateCcw, X } from "lucide-react";
 import { useEffect, useState, useCallback } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { FilterStrip } from "@/components/FilterStrip";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
 import { PolaroidTray } from "@/components/PolaroidTray";
-import { useBooth } from "@/lib/photobooth-context";
+import { MAX_STRIP_PHOTOS, useBooth } from "@/lib/photobooth-context";
 import { useCamera } from "@/hooks/use-camera";
 import { useCapture } from "@/hooks/use-capture";
 import { useBoothAudio } from "@/lib/booth-audio";
@@ -34,11 +34,29 @@ export const Route = createFileRoute("/")({
 });
 
 function Booth() {
-  const { selectedFilter, selectedFilterName, settings, addPhoto } = useBooth();
+  const {
+    photos,
+    selectedFilter,
+    selectedFilterName,
+    settings,
+    isStripFull,
+    activeRetakeSlot,
+    addPhoto,
+    retakePhoto,
+    cancelRetake,
+    isSlotLocked,
+  } = useBooth();
   const { videoRef, state: camState, start: startCamera } = useCamera(settings.facingMode);
-  const { capture, captureBurst, countdown, startTimer } = useCapture();
+  const { capture, countdown, startTimer, cancelTimer } = useCapture();
   const { playCountdownBeep, playShutterClick } = useBoothAudio();
   const [flash, setFlash] = useState(false);
+
+  const isRetaking = activeRetakeSlot !== null;
+  const allSlotsLocked =
+    isStripFull &&
+    photos.every((p, idx) => isSlotLocked(typeof p.slotIndex === "number" ? p.slotIndex : idx));
+  const captureDisabled =
+    camState !== "active" || countdown !== null || (isStripFull && !isRetaking);
 
   // Auto-start camera on mount or whenever facingMode changes
   useEffect(() => {
@@ -51,29 +69,62 @@ function Booth() {
   const handleCapture = useCallback(() => {
     if (!videoRef.current || camState !== "active") return;
 
+    if (activeRetakeSlot !== null) {
+      if (isSlotLocked(activeRetakeSlot)) {
+        toast.error(`Slot ${activeRetakeSlot + 1} is locked after its retake.`);
+        cancelRetake();
+        return;
+      }
+    } else if (isStripFull) {
+      toast.error(`Maximum of ${MAX_STRIP_PHOTOS} photos reached for this strip.`);
+      return;
+    }
+
+    const targetRetakeSlot = activeRetakeSlot;
+
     startTimer(
       settings.timer,
       () => {
+        if (!videoRef.current) return;
         const dataUrl = capture(
-          videoRef.current!,
+          videoRef.current,
           selectedFilter,
           settings.format,
           settings.facingMode === "user",
         );
         if (!dataUrl) return;
 
-        // Mechanical shutter sound & flash effect
-        playShutterClick();
-        setFlash(true);
-        setTimeout(() => setFlash(false), 200);
-
-        addPhoto({
+        const newPhoto = {
           id: crypto.randomUUID(),
           dataUrl,
           filterCss: selectedFilter,
           timestamp: Date.now(),
-        });
-        toast.success("Photo captured!");
+        };
+
+        if (targetRetakeSlot !== null) {
+          const replaced = retakePhoto(targetRetakeSlot, newPhoto);
+          if (!replaced) {
+            toast.error(`Slot ${targetRetakeSlot + 1} is already locked.`);
+            return;
+          }
+          playShutterClick();
+          setFlash(true);
+          setTimeout(() => setFlash(false), 200);
+          toast.success(`Slot ${targetRetakeSlot + 1} retaken and locked.`);
+          return;
+        }
+
+        const added = addPhoto(newPhoto);
+        if (!added) {
+          toast.error(`Maximum of ${MAX_STRIP_PHOTOS} photos reached for this strip.`);
+          return;
+        }
+
+        // Mechanical shutter sound & flash effect
+        playShutterClick();
+        setFlash(true);
+        setTimeout(() => setFlash(false), 200);
+        toast.success("Photo captured! (1 retake available)");
       },
       () => {
         // Countdown beep tick
@@ -84,7 +135,12 @@ function Booth() {
     camState,
     settings,
     selectedFilter,
+    activeRetakeSlot,
+    isStripFull,
+    isSlotLocked,
+    cancelRetake,
     addPhoto,
+    retakePhoto,
     capture,
     startTimer,
     videoRef,
@@ -92,12 +148,31 @@ function Booth() {
     playShutterClick,
   ]);
 
+  const handleCancelRetake = useCallback(() => {
+    cancelTimer();
+    cancelRetake();
+  }, [cancelTimer, cancelRetake]);
+
+  const statusText = isRetaking
+    ? `Retaking Slot ${activeRetakeSlot + 1} — this slot will lock after capture`
+    : allSlotsLocked
+      ? `Strip complete (${MAX_STRIP_PHOTOS}/${MAX_STRIP_PHOTOS}) — all slots locked`
+      : isStripFull
+        ? `Strip complete (${MAX_STRIP_PHOTOS}/${MAX_STRIP_PHOTOS}) — select an unlocked slot to retake`
+        : `${photos.length}/${MAX_STRIP_PHOTOS} photos captured`;
+
   return (
     <AppShell>
       <section className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 py-4">
         <div className="min-w-0">
           <h1 className="type-h1 truncate text-[26px] sm:text-[32px]">Open Booth</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Ready?</p>
+          <p className="mt-1 text-sm text-muted-foreground">{statusText}</p>
+        </div>
+        <div className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-semibold text-foreground">
+          {allSlotsLocked && <Lock size={12} className="text-muted-foreground" />}
+          <span>
+            {photos.length}/{MAX_STRIP_PHOTOS}
+          </span>
         </div>
       </section>
 
@@ -182,15 +257,58 @@ function Booth() {
             {/* Viewfinder Controls HUD */}
             <ViewfinderHUD />
 
+            {/* Retake / Limit Banner */}
+            {camState === "active" && isRetaking && (
+              <div className="absolute inset-x-3 bottom-24 z-20 flex items-center justify-between gap-2 rounded-full border border-white/25 bg-black/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <RotateCcw size={13} className="text-[#D4A574]" />
+                  <span>Retaking Slot {activeRetakeSlot + 1} (final shot)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelRetake}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-2 py-0.5 text-[11px] hover:bg-white/25"
+                >
+                  <X size={11} />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            )}
+
+            {camState === "active" && isStripFull && !isRetaking && (
+              <div className="absolute inset-x-3 bottom-24 z-20 flex justify-center sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-black/65 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md">
+                  <Lock size={12} className="text-[#D4A574]" />
+                  <span>
+                    {allSlotsLocked
+                      ? "4/4 complete — all slots locked"
+                      : "4/4 complete — pick a slot to retake"}
+                  </span>
+                </span>
+              </div>
+            )}
+
             {/* Capture button */}
             <button
               type="button"
-              aria-label="Capture photo"
+              aria-label={
+                isRetaking
+                  ? `Capture retake for slot ${activeRetakeSlot + 1}`
+                  : isStripFull
+                    ? "Maximum of 4 photos reached"
+                    : "Capture photo"
+              }
               onClick={handleCapture}
-              disabled={camState !== "active" || countdown !== null}
-              className="absolute bottom-6 left-1/2 flex size-16 -translate-x-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-capture)] transition-transform duration-200 ease-[var(--ease-spring)] hover:scale-105 hover:bg-primary-hover hover:shadow-[var(--shadow-capture-hover)] active:scale-95 active:shadow-[var(--shadow-capture-active)] disabled:opacity-50"
+              disabled={captureDisabled}
+              className="absolute bottom-6 left-1/2 flex size-16 -translate-x-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-capture)] transition-transform duration-200 ease-[var(--ease-spring)] hover:scale-105 hover:bg-primary-hover hover:shadow-[var(--shadow-capture-hover)] active:scale-95 active:shadow-[var(--shadow-capture-active)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Camera size={28} />
+              {isRetaking ? (
+                <RotateCcw size={26} />
+              ) : isStripFull ? (
+                <Lock size={24} />
+              ) : (
+                <Camera size={28} />
+              )}
             </button>
           </div>
         </div>
